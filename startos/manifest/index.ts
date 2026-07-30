@@ -7,14 +7,25 @@ export const manifest = setupManifest({
   license: 'MIT',
   packageRepo: 'https://github.com/Start9Labs/startos-registry-startos/',
   upstreamRepo:
-    'https://github.com/Start9Labs/start-os/tree/master/projects/start-registry/',
-  marketingUrl: 'https://github.com/Start9Labs/start-os/',
+    'https://github.com/Start9Labs/start-technologies/tree/master/projects/start-registry/',
+  marketingUrl: 'https://github.com/Start9Labs/start-technologies/',
   donationUrl: 'https://donate.start9.com/',
   description: { short, long },
   volumes: ['config', 'main'],
   images: {
     'startos-registry': {
       source: { dockerTag: 'ghcr.io/start9labs/startos-registry:master' },
+      arch: ['x86_64', 'aarch64'],
+      emulateMissingAs: 'aarch64',
+    },
+    'startos-registry-brochure': {
+      source: {
+        dockerBuild: {
+          dockerfile: './brochure/Dockerfile',
+          workdir: '.',
+        },
+      },
+      arch: ['x86_64', 'aarch64'],
     },
   },
   dependencies: {},

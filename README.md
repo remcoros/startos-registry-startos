@@ -39,13 +39,16 @@ The upstream source lives in the [StartOS monorepo](https://github.com/Start9Lab
 
 ## Image and Container Runtime
 
-| Property      | Value                                 |
-| ------------- | ------------------------------------- |
-| Image source  | `ghcr.io/start9labs/startos-registry` |
-| Architectures | x86_64, aarch64, riscv64              |
-| Entrypoint    | `start-registryd` (upstream default)  |
+| Image | Source | Purpose |
+| ----- | ------ | ------- |
+| `startos-registry` | `ghcr.io/start9labs/startos-registry:master` | Upstream registry RPC backend |
+| `startos-registry-brochure` | Local Docker build from `brochure/Dockerfile` | Static brochure app plus nginx proxy |
 
-The package uses the upstream image unmodified.
+The package uses the latest upstream registry image published from `master`
+unmodified. The brochure image builds
+`projects/brochure-marketplace` from the Start technologies monorepo, applies
+`brochure/brochure-custom-registry.patch`, then serves the static bundle with
+nginx.
 
 ## Volume and Data Layout
 
@@ -58,7 +61,7 @@ The package uses the upstream image unmodified.
 
 On first install, StartOS creates two setup tasks:
 
-1. **Configure Registry** -- set a name and optional icon for your registry
+1. **Configure Registry** -- set a name, optional icon, and default browser URL for your registry
 2. **Add Administrator** -- add the first admin with a PEM public key and contact info
 
 Complete both tasks before the registry is ready for use.
@@ -71,28 +74,39 @@ Complete both tasks before the registry is ready for use.
 | Listen address (`0.0.0.0:5959`)                                    | Admin signers and permissions                       |
 | Tor proxy (resolved from Tor's SOCKS bridge address)               | Package categories and mirrors                      |
 | Data directory (`/var/lib/startos`)                                | OS version registry                                 |
-| Registry name and icon (via action)                                |                                                     |
+| Registry name, icon, and browser default URL (via action)          |                                                     |
 
 Hostnames are synced automatically: when the service's network addresses change, the `registry-hostname` list in `config.yaml` is updated to match.
+The browser default URL is stored in `config.json` as `marketplace.default`, with
+`marketplace.registries` containing the configured registry name and URL.
 
 ## Network Access and Interfaces
 
-| Interface | Port | Protocol | Purpose                                     |
-| --------- | ---- | -------- | ------------------------------------------- |
-| `api`     | 5959 | HTTP     | Web API for registry queries and management |
+| Interface | Port | Protocol | Purpose |
+| --------- | ---- | -------- | ------- |
+| `api` | 8080 | HTTP | Registry browser and proxied registry RPC |
 
-The API is exposed via a multi-host binding, accessible over LAN, .local, and .onion addresses. There is no browser UI -- all interaction is through the API and CLI.
+The user-facing interface opens the brochure app. Requests under `/rpc/*` are
+proxied to the existing registry backend on port `5959`, so the same interface
+URL can be used as the registry source for other StartOS servers and for
+`start-cli registry` workflows.
+
+At startup, the brochure image writes `/config.json` from the configured
+StartOS `config.json`. The browser receives `marketplace.default` and
+`marketplace.registries`, so it shows the configured registry name and URL
+instead of the upstream default registry list.
 
 ## Actions (StartOS UI)
 
 ### Configure Registry
 
-- **Purpose:** Set the registry's display name and icon
+- **Purpose:** Set the registry's display name, icon, and default browser URL
 - **Availability:** Only while running
 - **Visibility:** Enabled
 - **Inputs:**
   - _Registry Name_ (required, max 32 characters)
   - _Registry Icon_ (optional, base64 data URL)
+  - _Default Registry URL_ (required) -- select from public domains and plugin-provided URLs on the registry interface
 
 ### Add Administrator
 
@@ -118,9 +132,10 @@ Both the `config` and `main` volumes are included in backups. Restoring a backup
 
 ## Health Checks
 
-| Check   | Method        | Success Message        | Error Message            |
-| ------- | ------------- | ---------------------- | ------------------------ |
+| Check | Method | Success Message | Error Message |
+| ----- | ------ | --------------- | ------------- |
 | Web API | TCP port 5959 | "The web API is ready" | "The API is unreachable" |
+| Registry Browser | TCP port 8080 | "The registry browser is ready" | "The registry browser is unreachable" |
 
 ## Dependencies
 
@@ -154,12 +169,15 @@ Build and development workflow follow the StartOS packaging guide: <https://docs
 ```yaml
 package_id: startos-registry
 image: ghcr.io/start9labs/startos-registry
-architectures: [x86_64, aarch64, riscv64]
+additional_images:
+  - startos-registry-brochure
+architectures: [x86_64, aarch64]
 volumes:
   config: /etc/startos/config.yaml
   main: /var/lib/startos
 ports:
-  api: 5959
+  registry_backend: 5959
+  api_interface: 8080
 dependencies: none
 startos_managed_settings:
   - registry-hostname (auto-synced)
@@ -168,8 +186,12 @@ startos_managed_settings:
   - datadir
   - registry name (via action)
   - registry icon (via action)
+  - brochure marketplace.default URL and registries map (via action)
 actions:
   - config
   - add-admin
   - remove-admin
+interfaces:
+  - api
+rpc_path: /rpc/v0
 ```
