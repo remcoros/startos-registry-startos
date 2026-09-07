@@ -4,31 +4,45 @@ import { sdk } from '../sdk'
 
 export const setHostnames = sdk.setupOnInit(async (effects) => {
   const allHostnames = await sdk.host
-    .getOwn(effects, apiHostId, (host) => {
-      const iface =
-        host &&
-        Object.values(host.bindings)
-          .flatMap((b) => Object.values(b.interfaces))
-          .find((i) => i.id === apiInterfaceId)
-      return (
-        iface?.addressInfo.nonLocal
-          .format('hostname-info')
-          .map((h) => h.hostname) || []
-      )
-    })
+    .getOwn(
+      effects,
+      apiHostId,
+      (host) => {
+        const iface =
+          host &&
+          Object.values(host.bindings)
+            .flatMap((b) => Object.values(b.interfaces))
+            .find((i) => i.id === apiInterfaceId)
+        return (
+          iface?.addressInfo.nonLocal
+            .format('hostname-info')
+            .map((h) => h.hostname) || []
+        ).sort()
+      },
+      arraysEqual,
+    )
     .const()
 
   const currentHostnames =
-    (await configYaml.read((c) => c['registry-hostname']).once()) || []
+    (await configYaml
+      .read((c) => [...c['registry-hostname']].sort(), arraysEqual)
+      .once()) || []
 
   if (!arraysEqual(allHostnames, currentHostnames)) {
-    await configYaml.merge(effects, { 'registry-hostname': allHostnames })
+    await configYaml.merge(
+      effects,
+      { 'registry-hostname': allHostnames },
+      { allowWriteAfterConst: true },
+    )
   }
 })
 
-function arraysEqual(a: string[], b: string[]) {
+function arraysEqual(a: string[] | null, b: string[] | null) {
+  const left = a ?? []
+  const right = b ?? []
+
   return (
-    a.length === b.length &&
-    [...a].sort().every((val, i) => val === [...b].sort()[i])
+    left.length === right.length &&
+    [...left].sort().every((val, i) => val === [...right].sort()[i])
   )
 }

@@ -1,0 +1,409 @@
+diff --git a/projects/brochure-marketplace/config.json b/projects/brochure-marketplace/config.json
+index 09f06b849..5c4174c5e 100644
+--- a/projects/brochure-marketplace/config.json
++++ b/projects/brochure-marketplace/config.json
+@@ -1,6 +1,9 @@
+ {
+   "marketplace": {
+-    "start9": "https://registry.start9.com/",
+-    "community": "https://community-registry.start9.com/"
++    "default": "https://registry.start9.com/",
++    "registries": {
++      "Start9 Registry": "https://registry.start9.com/",
++      "Community Registry": "https://community-registry.start9.com/"
++    }
+   }
+ }
+diff --git a/projects/brochure-marketplace/src/app/app.config.ts b/projects/brochure-marketplace/src/app/app.config.ts
+index 887b3858d..50f2d15fd 100644
+--- a/projects/brochure-marketplace/src/app/app.config.ts
++++ b/projects/brochure-marketplace/src/app/app.config.ts
+@@ -3,7 +3,7 @@ import {
+   withInterceptorsFromDi,
+   withXhr,
+ } from '@angular/common/http'
+-import { ApplicationConfig } from '@angular/core'
++import { ApplicationConfig, provideAppInitializer } from '@angular/core'
+ import { provideRouter, withInMemoryScrolling } from '@angular/router'
+ import { AbstractMarketplaceService } from '@start9labs/marketplace'
+ import { I18N_PROVIDERS, i18nPipe, RELATIVE_URL } from '@start9labs/shared'
+@@ -12,6 +12,7 @@ import { provideTaiga } from '@taiga-ui/core'
+ import { ROUTES } from 'src/app/app.routes'
+ import { ApiService } from 'src/app/services/api.service'
+ import { LiveApiService } from 'src/app/services/live-api.service'
++import { loadBrochureConfig } from 'src/app/services/marketplace.service'
+ import { MarketplaceService } from 'src/app/services/marketplace.service'
+ import { MockApiService } from 'src/app/services/mock-api.service'
+ import { environment } from 'src/environments/environment'
+@@ -30,6 +31,7 @@ export const APP_CONFIG: ApplicationConfig = {
+       provide: RELATIVE_URL,
+       useValue: `/rpc/v0`,
+     },
++    provideAppInitializer(() => loadBrochureConfig()),
+     {
+       provide: ApiService,
+       useClass: environment.production ? LiveApiService : MockApiService,
+diff --git a/projects/brochure-marketplace/src/app/components/main.component.ts b/projects/brochure-marketplace/src/app/components/main.component.ts
+index bfe0c8eff..d2decc244 100644
+--- a/projects/brochure-marketplace/src/app/components/main.component.ts
++++ b/projects/brochure-marketplace/src/app/components/main.component.ts
+@@ -12,13 +12,7 @@ import {
+   MarketplaceRegistrySelectComponent,
+   MarketplaceTileComponent,
+ } from '@start9labs/marketplace'
+-import {
+-  defaultRegistries,
+-  DialogService,
+-  i18nKey,
+-  i18nPipe,
+-  sameUrl,
+-} from '@start9labs/shared'
++import { DialogService, i18nKey, i18nPipe, sameUrl } from '@start9labs/shared'
+ import { TuiButton } from '@taiga-ui/core'
+
+ import { MarketplaceService } from 'src/app/services/marketplace.service'
+@@ -30,7 +24,7 @@ import { MarketplaceService } from 'src/app/services/marketplace.service'
+       [(category)]="category"
+       [(query)]="query"
+     >
+-      <marketplace-registry-select />
++      <marketplace-registry-select [readonly]="true" />
+       <a
+         actions
+         tuiButton
+@@ -96,7 +90,7 @@ export class MainComponent {
+         this.router.navigate([], {
+           queryParams: {
+             registry:
+-              this.service.lastSelectedRegistry || defaultRegistries.start9,
++              this.service.lastSelectedRegistry || this.service.defaultRegistry,
+           },
+           queryParamsHandling: 'merge',
+         })
+@@ -119,11 +113,11 @@ export class MainComponent {
+       if (
+         current &&
+         sameUrl(current, url) &&
+-        !sameUrl(url, defaultRegistries.start9)
++        !sameUrl(url, this.service.defaultRegistry)
+       ) {
+         this.router.navigate([], {
+           queryParams: {
+-            registry: defaultRegistries.start9,
++            registry: this.service.defaultRegistry,
+             id: null,
+             flavor: null,
+           },
+diff --git a/projects/brochure-marketplace/src/app/services/marketplace.service.ts b/projects/brochure-marketplace/src/app/services/marketplace.service.ts
+index 7a7945693..df8067e47 100644
+--- a/projects/brochure-marketplace/src/app/services/marketplace.service.ts
++++ b/projects/brochure-marketplace/src/app/services/marketplace.service.ts
+@@ -8,9 +8,7 @@ import {
+   StoreIdentity,
+ } from '@start9labs/marketplace'
+ import {
+-  defaultRegistries,
+   Exver,
+-  i18nPipe,
+   i18nService,
+   registryUrl,
+   sameUrl,
+@@ -18,9 +16,7 @@ import {
+ } from '@start9labs/shared'
+ import { T } from '@start9labs/start-core'
+ import {
+-  BehaviorSubject,
+   combineLatest,
+-  firstValueFrom,
+   from,
+   Observable,
+   of,
+@@ -41,10 +37,81 @@ import {
+ import { ApiService } from './api.service'
+ import { Localize, localizePackageRes, localizeRegistryInfo } from './localize'
+
+-const { start9, community } = defaultRegistries
++type BrochureMarketplaceConfig = {
++  default?: string
++  registries?: Record<string, string>
++}
++
++type BrochureConfig = {
++  marketplace?: BrochureMarketplaceConfig | Record<string, string>
++}
++
++const DEFAULT_CONFIG: BrochureConfig = { marketplace: {} }
++
++let config = DEFAULT_CONFIG
++
++export async function loadBrochureConfig(): Promise<void> {
++  try {
++    const response = await fetch('/config.json', { cache: 'no-store' })
++    if (response.ok) {
++      config = await response.json()
++    }
++  } catch (e) {
++    console.error('Failed to load brochure config', e)
++  }
++}
++
++const getConfiguredMap = (
++  marketplace: BrochureMarketplaceConfig | Record<string, string> | undefined,
++): Record<string, string> => {
++  if (!marketplace) {
++    return {}
++  }
++
++  if (
++    'registries' in marketplace &&
++    marketplace.registries &&
++    typeof marketplace.registries === 'object'
++  ) {
++    return marketplace.registries
++  }
++
++  const { default: _default, ...registries } = marketplace
++  return registries as Record<string, string>
++}
++
++const normalizeRegistries = (
++  marketplace: BrochureMarketplaceConfig | Record<string, string> | undefined,
++): StoreIdentity[] => {
++  const entries = Object.entries(getConfiguredMap(marketplace)).filter(
++    ([, url]) => typeof url === 'string' && !!url,
++  )
++
++  if (!entries.length) {
++    return [
++      { url: registryUrl(window.location.origin), name: window.location.host },
++    ]
++  }
++
++  return entries.map(([name, url]) => ({
++    url: registryUrl(url),
++    name,
++  }))
++}
++
++const getDefaultRegistry = (
++  marketplace: BrochureMarketplaceConfig | Record<string, string> | undefined,
++): string => {
++  const configuredRegistries = normalizeRegistries(marketplace)
++  const defaultRegistryFromConfig =
++    marketplace && 'default' in marketplace ? marketplace.default : null
++
++  return registryUrl(
++    defaultRegistryFromConfig || configuredRegistries[0]?.url || '',
++  )
++}
+
+ const PREFIX = '_startos/'
+-const CUSTOM_KEY = 'customRegistries'
+ const SELECTED_KEY = 'selectedRegistry'
+
+ @Injectable({
+@@ -54,8 +121,8 @@ export class MarketplaceService extends AbstractMarketplaceService {
+   private readonly api = inject(ApiService)
+   private readonly exver = inject(Exver)
+   private readonly storage = inject(WA_LOCAL_STORAGE)
+-  private readonly i18n = inject(i18nPipe)
+   private readonly i18nService = inject(i18nService)
++  readonly defaultRegistry = getDefaultRegistry(config.marketplace)
+
+   // Collapse LocaleString metadata to the active locale as it enters the app —
+   // see localize.ts for why this static site must do it client-side.
+@@ -65,28 +132,15 @@ export class MarketplaceService extends AbstractMarketplaceService {
+   // Emits the url of a registry that failed to load (unreachable / CORS).
+   readonly registryError$ = new Subject<string>()
+
+-  // Custom registries live in localStorage; back them with a subject so the
+-  // picker updates reactively (localStorage itself is not observable).
+-  private readonly custom$ = new BehaviorSubject<Record<string, string | null>>(
+-    this.read<Record<string, string | null>>(CUSTOM_KEY) || {},
+-  )
+-
+-  readonly registries$: Observable<StoreIdentity[]> = this.custom$.pipe(
+-    map(custom => [
+-      { url: start9, name: 'Start9 Registry' },
+-      { url: community, name: 'Community Registry' },
+-      ...Object.entries(custom)
+-        .filter(([u]) => !sameUrl(u, start9) && !sameUrl(u, community))
+-        .map(([url, name]) => ({ url, name: name || url })),
+-    ]),
+-    shareReplay(1),
++  // Brochure is deployment-configured: only configured registries are shown.
++  readonly registries$: Observable<StoreIdentity[]> = of(
++    normalizeRegistries(config.marketplace),
+   )
+
+   readonly currentRegistryUrl$ = new ReplaySubject<string>(1)
+
+   private readonly fetched = new Map<string, StoreDataWithUrl>()
+
+-  // Fetches any url, saved or not, so a deep link to an unsaved registry loads.
+   readonly currentRegistry$: Observable<StoreDataWithUrl> =
+     this.currentRegistryUrl$.pipe(
+       distinctUntilChanged((a: string, b: string) => sameUrl(a, b)),
+@@ -94,10 +148,7 @@ export class MarketplaceService extends AbstractMarketplaceService {
+         this.fetchRegistry$(url).pipe(startWith(this.fetched.get(toUrl(url)))),
+       ),
+       filter((r): r is StoreDataWithUrl => !!r),
+-      tap(reg => {
+-        this.fetched.set(toUrl(reg.url), reg)
+-        this.cacheName(reg.url, reg.info.name)
+-      }),
++      tap(reg => this.fetched.set(toUrl(reg.url), reg)),
+       shareReplay(1),
+     )
+
+@@ -139,7 +190,13 @@ export class MarketplaceService extends AbstractMarketplaceService {
+
+   /** The registry selected in a prior session, if any (used as the default). */
+   get lastSelectedRegistry(): string | null {
+-    return this.read<string>(SELECTED_KEY)
++    const selected = this.read<string>(SELECTED_KEY)
++    return selected &&
++      normalizeRegistries(config.marketplace).some(registry =>
++        sameUrl(registry.url, selected),
++      )
++      ? selected
++      : null
+   }
+
+   async connect(url: string): Promise<void> {
+@@ -147,35 +204,12 @@ export class MarketplaceService extends AbstractMarketplaceService {
+     this.write(SELECTED_KEY, url)
+   }
+
+-  async add(rawUrl: string): Promise<string> {
+-    const url = registryUrl(rawUrl)
+-
+-    if (
+-      (await firstValueFrom(this.registries$)).some(r => sameUrl(r.url, url))
+-    ) {
+-      throw new Error(this.i18n.transform('Registry already added'))
+-    }
+-
+-    // validates the registry is reachable and provides a display name
+-    const info = await firstValueFrom(this.fetchInfo$(url))
+-    this.setCustom({ ...this.custom$.value, [url]: info.name })
+-
+-    return url
++  async add(_rawUrl: string): Promise<string> {
++    throw new Error('Registry list is deployment-configured')
+   }
+
+-  async delete(url: string): Promise<void> {
+-    this.setCustom(
+-      Object.fromEntries(
+-        Object.entries(this.custom$.value).filter(([u]) => !sameUrl(u, url)),
+-      ),
+-    )
+-
+-    // If the deleted registry was the persisted selection, clear it so the next
+-    // no-?registry load falls back to the default rather than the deleted one.
+-    const selected = this.read<string>(SELECTED_KEY)
+-    if (selected && sameUrl(selected, url)) {
+-      this.write(SELECTED_KEY, null)
+-    }
++  async delete(_url: string): Promise<void> {
++    throw new Error('Registry list is deployment-configured')
+   }
+
+   fetchInfo$(url: string): Observable<T.RegistryInfo> {
+@@ -263,18 +297,6 @@ export class MarketplaceService extends AbstractMarketplaceService {
+     }
+   }
+
+-  private cacheName(url: string, name: string | null): void {
+-    const key = Object.keys(this.custom$.value).find(u => sameUrl(u, url))
+-    if (key && this.custom$.value[key] !== name) {
+-      this.setCustom({ ...this.custom$.value, [key]: name })
+-    }
+-  }
+-
+-  private setCustom(value: Record<string, string | null>): void {
+-    this.write(CUSTOM_KEY, value)
+-    this.custom$.next(value)
+-  }
+-
+   private read<T>(key: string): T | null {
+     try {
+       return JSON.parse(this.storage?.getItem(`${PREFIX}${key}`) || 'null')
+diff --git a/shared-libs/ts-modules/marketplace/src/components/registry-select.component.ts b/shared-libs/ts-modules/marketplace/src/components/registry-select.component.ts
+index ffa2a3dcc..dad67bf1d 100644
+--- a/shared-libs/ts-modules/marketplace/src/components/registry-select.component.ts
++++ b/shared-libs/ts-modules/marketplace/src/components/registry-select.component.ts
+@@ -1,4 +1,4 @@
+-import { Component, inject } from '@angular/core'
++import { Component, inject, input } from '@angular/core'
+ import { toSignal } from '@angular/core/rxjs-interop'
+ import { Router } from '@angular/router'
+ import {
+@@ -49,17 +49,22 @@ import { StoreIconDirective } from './store-icon.directive'
+         <tui-data-list *tuiDropdown size="m">
+           <div class="g-title">
+             <small>{{ 'Saved Registries' | i18n }}</small>
+-            <button
+-              tuiButton
+-              size="xs"
+-              appearance="primary"
+-              iconStart="@tui.plus"
+-              (click)="add()"
+-            >
+-              {{ 'Add' | i18n }}
+-            </button>
++            @if (!readonly()) {
++              <button
++                tuiButton
++                size="xs"
++                appearance="primary"
++                iconStart="@tui.plus"
++                (click)="add()"
++              >
++                {{ 'Add' | i18n }}
++              </button>
++            }
+           </div>
+-          @for (registry of d.standard; track registry.url) {
++          @for (
++            registry of readonly() ? d.registries : d.standard;
++            track registry.url
++          ) {
+             <button tuiOption (click)="connect(registry.url)">
+               <span tuiAvatar><img [storeIcon]="registry.url" /></span>
+               <span tuiTitle>
+@@ -71,7 +76,7 @@ import { StoreIconDirective } from './store-icon.directive'
+               }
+             </button>
+           }
+-          @if (d.unsaved; as url) {
++          @if (!readonly() && d.unsaved; as url) {
+             <hr />
+             <button tuiOption (click)="saveCurrent(url)">
+               <span tuiAvatar><img [storeIcon]="url" /></span>
+@@ -82,7 +87,7 @@ import { StoreIconDirective } from './store-icon.directive'
+               <tui-icon icon="@tui.bookmark" />
+             </button>
+           }
+-          @for (registry of d.custom; track registry.url) {
++          @for (registry of readonly() ? [] : d.custom; track registry.url) {
+             @if ($first) {
+               <hr />
+             }
+@@ -147,6 +152,7 @@ import { StoreIconDirective } from './store-icon.directive'
+   ],
+ })
+ export class MarketplaceRegistrySelectComponent {
++  readonly readonly = input(false)
+   private readonly tasks = inject(TaskService)
+   private readonly dialog = inject(DialogService)
+   private readonly marketplace = inject(AbstractMarketplaceService)
+@@ -175,6 +181,7 @@ export class MarketplaceRegistrySelectComponent {
+         return {
+           currentUrl,
+           current,
++          registries: withSelected,
+           standard: withSelected.slice(0, 2),
+           custom: withSelected.slice(2),
+           // an arbitrary (deep-linked) registry not in the saved list
